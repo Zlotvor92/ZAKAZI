@@ -61,50 +61,40 @@ for t in users identities; do
 done
 }
 
-# Otkazivanje traži broj telefona i dokaz (migracija 20261008050000). Provera
-# važi tek kad šema to ima; produkcijska šema pre te migracije je preskače.
-cancel_protection() {
-  if [ -z "$(q "select to_regprocedure('public.owned_appointment_ids(uuid,text,text[],text)')")" ]; then
-    return
-  fi
+# Za pregled i otkazivanje preko sajta dovoljan je broj telefona (migracija
+# 20261020125205). Zato se proverava granica koja je ostala: broj otvara tačno
+# svoje termine u tom salonu i nijedan tuđ. Telo odgovora se ne ispisuje: repo je
+# javan, pa su javni i logovi.
+cancel_by_phone() {
+  echo "Pregled i otkazivanje po broju telefona (na kopiji pravih podataka):"
 
-  echo "Zaštita otkazivanja (na kopiji pravih podataka):"
+  foreign=$(q "
+    select count(*)
+    from clients c
+    cross join lateral owned_appointment_ids(c.tenant_id, c.phone_e164, array[]::text[], null) as o(id)
+    join appointments a on a.id = o.id
+    where a.client_id <> c.id")
+  [ "$foreign" = "0" ] && ok "nijedan broj ne otvara tuđ termin" \
+    || fail "brojevi otvaraju $foreign tuđih termina"
 
-  # Budući termini zakazani preko sajta pre tajne: broj telefona sam ne sme da
-  # otvori nijedan, a uređaj sa kog su zakazani mora da otvori svaki koji ga ima.
-  counts=$(q "
-    with legacy as (
-      select a.id, a.tenant_id, c.phone_e164 as phone, e.device_id
-      from appointments a
-      join clients c on c.id = a.client_id
-      left join appointment_events e
-        on e.appointment_id = a.id and e.from_status is null and e.actor_type = 'client'
-      where a.source = 'public' and a.manage_proof_hash is null
-        and a.status in ('pending', 'confirmed') and a.start_at >= now()
-    )
-    select count(*),
-           count(*) filter (where device_id is not null),
-           count(*) filter (where device_id is not null and exists (
-             select 1 from owned_appointment_ids(tenant_id, phone, array[]::text[], device_id) o where o = id)),
-           count(*) filter (where exists (
-             select 1 from owned_appointment_ids(tenant_id, phone, array[]::text[], null) o where o = id))
-    from legacy")
-  IFS='|' read -r legacy with_device via_device by_phone <<< "$counts"
-  [ "$by_phone" = "0" ] && ok "broj telefona sam ne otvara nijedan od $legacy budućih termina bez tajne" \
-    || fail "broj telefona sam otvara $by_phone termina"
-  [ "$via_device" = "$with_device" ] && ok "uređaj otvara svih $with_device termina koji ga imaju (od $legacy)" \
-    || fail "uređaj otvara $via_device od $with_device termina koji ga imaju"
-
-  # Isto kroz PostgREST, onako kako zove server: pravi salon i pravi broj, bez dokaza.
-  target=$(q "select t.slug || '|' || c.phone_e164 from appointments a join clients c on c.id = a.client_id join tenants t on t.id = a.tenant_id where a.status in ('pending','confirmed') and a.start_at >= now() order by a.start_at limit 1")
-  if [ -n "$target" ]; then
-    slug="${target%%|*}"; phone="${target##*|}"
-    body=$(curl -s -X POST "$API_URL/rest/v1/rpc/public_appointments_for_proof" \
+  # Isto kroz PostgREST, onako kako zove server.
+  lookup() {
+    curl -s -X POST "$API_URL/rest/v1/rpc/public_appointments_for_proof" \
       -H "apikey: $SERVICE_ROLE_KEY" -H "Authorization: Bearer $SERVICE_ROLE_KEY" -H 'Content-Type: application/json' \
-      -d "$(jq -nc --arg s "$slug" --arg p "$phone" '{p_slug:$s,p_phone_e164:$p,p_secrets:[],p_device_id:null}')")
-    [ "$(echo "$body" | jq -c '.' 2>/dev/null)" = "[]" ] \
-      && ok "pravi broj bez dokaza ne vraća nijedan termin (preko PostgREST-a)" \
-      || fail "pravi broj bez dokaza vraća: $(echo "$body" | cut -c1-120)"
+      -d "$(jq -nc --arg s "$1" --arg p "$2" '{p_slug:$s,p_phone_e164:$p,p_secrets:[],p_device_id:null}')" \
+      | jq -r 'if type == "array" then (.[].id) else "GRESKA" end' 2>/dev/null | sort
+  }
+
+  target=$(q "select t.slug || '|' || c.phone_e164 || '|' || c.id from appointments a join clients c on c.id = a.client_id join tenants t on t.id = a.tenant_id where t.suspended_at is null and c.phone_e164 like '+381%' and a.status in ('pending','confirmed') and a.start_at >= now() order by a.start_at desc limit 1")
+  if [ -n "$target" ]; then
+    IFS='|' read -r slug phone client <<< "$target"
+    expected=$(q "select id from appointments where client_id = '$client' and status in ('pending','confirmed') and start_at >= now()" | sort)
+    [ "$(lookup "$slug" "$phone")" = "$expected" ] \
+      && ok "pravi broj vraća tačno svoje buduće termine ($(echo "$expected" | wc -l | tr -d ' '))" \
+      || fail "pravi broj ne vraća tačno svoje buduće termine"
+    [ -z "$(lookup "$slug" "+381600000000")" ] \
+      && ok "nepoznat broj ne vraća nijedan termin" \
+      || fail "nepoznat broj vraća termine"
   else
     echo "  ! nema budućih termina; provera preko PostgREST-a preskočena"
   fi
@@ -236,7 +226,7 @@ done
 [ "$checked" -ge 1 ] || fail "nijedan vlasnik sa potvrđenim mejlom nije nađen, prijava nije proverena"
 [ "$checked" -ge 2 ] || echo "  ! samo jedan salon sa vlasnikom: izolacija između salona nije proverena"
 
-cancel_protection
+cancel_by_phone
 
 echo "Dvostruko zakazivanje:"
 # RAISE NOTICE ide na stderr, pa se spaja; `-i` je potreban da kontejner čita stdin.
