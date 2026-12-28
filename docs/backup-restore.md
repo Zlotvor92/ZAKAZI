@@ -150,6 +150,11 @@ stoji uz svaki red kad se lista prvi put prođe; ovde namerno nema vrednosti.
   ili je stariji od 26 sati. Vidi se samo kad neko otvori konzolu. GitHub šalje mejl
   za pao zakazan posao, ali samo ako je to uključeno u podešavanjima obaveštenja
   naloga — proveri jednom.
+- **Gašenje zbog mirovanja:** repo je javan, a u javnom repou GitHub sam gasi zakazane
+  poslove posle 60 dana bez aktivnosti (stanje `disabled_inactivity`). Tada nema ni
+  crvenog prolaza: kopije prosto prestanu, a `/admin` to pokaže tek posle 26 sati.
+  Desilo se 28. decembra 2026, posle poslednjeg push-a 28. oktobra; te noći kopija je
+  još uspela. Vraćanje: Actions → Backup → Enable workflow. Isto važi za `Restore drill`.
 - **Cron `obavljeni-termini`:** nema signala. Posledica ćutanja je mala (termini iz
   prošlosti ostaju „potvrđeni" dok se ne označe), a tragove ostavlja Vercel → Cron Jobs.
 - **Obaveštenja:** razlog neuspele isporuke (HTTP kod servisa pregledača) upisuje se u
